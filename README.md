@@ -1,3 +1,5 @@
+# Facade
+
 All-in-one app for sorting, backing up or setting up workflows for folders or files.
 
 ## Features
@@ -9,21 +11,21 @@ All-in-one app for sorting, backing up or setting up workflows for folders or fi
 ```
 src/
 ├── main.rs
-├── lib.rs                  # App struct and state, spawns watcher and runs tasks
+├── lib.rs
 ├── types.rs
+├── cli.rs
 │
 ├── config/
-│   │                       # Defaults -> Used Profile Defaults -> Task Config
-│   └── mod.rs              # All logic for parsing the config and etc.
+│   └── mod.rs
 │
 ├── db/ 
-│   └── mod.rs              # Db struct, keeps track of rules, tasks and files
+│   └── mod.rs
 │
 ├── pipeline/ 
-│   └── mod.rs              # PipelineCtx, runs action chain, handles errors
+│   └── mod.rs
 │
 ├── tasks/ 
-│   ├── mod.rs              # Task trait + registry 
+│   ├── mod.rs
 │   ├── transcoder.rs 
 │   ├── rclone.rs
 │   ├── copy.rs
@@ -33,10 +35,21 @@ src/
 │
 ├── helper/
 │   ├── mod.rs
-│   ├── watcher.rs          # notify watcher thread
+│   ├── watcher.rs
 │   ├── cron.rs
-│   └── filter.rs           # .facade-ignore and exclusion filtering
+│   ├── web.rs
+│   └── filter.rs
 ```
+
+### Module descriptions
+- **main.rs**: manages cli, creates app or calls pipeline if run argument.
+- **cli.rs**: has logic for handling cli commands, mappings for web api.
+- **lib.rs**: main daemon state, spawns watcher and runs pipeline for each file, spawns web api and responds to requests for specified port (default port is 41014).
+- **Config**: Logic for parsing the config and providing methods to get it, Config order for merging: Defaults -> Used Profile Defaults -> Task Config.
+- **Db**: Db struct, keeps track of rules, tasks and files.
+- **Pipeline**: PipelineCtx, runs action chain, handles errors.
+- **Tasks**: Task trait, logic for tasks and registry.
+- **Helper**: helper functions and methods for App and other things such as web api, notify watcher loop and .facade-ignore and exclusion filtering.
 
 ## Rule Pipeline
 - event handling
@@ -67,11 +80,12 @@ checkupdate = true
 # Profile that will be used by default if no profile is specified.
 # Overrides hardcoded defaults.
 [profile.default]
+# NOTE: only cron or watch can exist, watch is in priority if both are specified
 cron = "0 3 * * *"
-# Move the file to the bin if transferred successfully?
-trash = false
 # Listen to changes to the directory and respond right away?
 watch = false
+# Move the file to the bin if tasks completed successfully?
+trash = false
 # Should nested directories be transferred to and files in them?
 recursive = false
 
@@ -80,7 +94,7 @@ recursive = false
 # The priority is like this (from smallest to biggest priority):
 # - defaults
 # - profile defaults
-# - .backup-ignore file in the directory
+# - .facade-ignore file in the directory
 # - anything set here manually (like [".git/**", "node_modules/**", "*.tmp"])
 #
 # if exclude set to false nothing will be excluded.
@@ -122,6 +136,7 @@ path = "" # Path to script
 # Inherits from default profile as no profile is set
 [rule.documents]
 cron = "0 30 * * *"  # overrides profile.default for cron
+path = "/home/user/Documents"
 recursive = true
 
 # Defaults for webhook requests.
@@ -133,12 +148,10 @@ url = "https://example.com/"
 
 [[rule.documents.task]]
 type = "rclone"
-# Destination and from
-from = "/home/user/Documents"
-to = "drivename:backup/docs"
-# Name of the drive to use
-remote = "drivename"
+# Destination
+dest = "drivename:backup/docs"
 # Path to rclone config
+# Name of the drive should be specified in dest.
 rcloneconfig = "" # default at .config/rclone will be used, or specify path
 # Settings that start with 'rclone' will be automatically
 # added to rclone command arguments, overrides arguments set by app.
@@ -149,22 +162,21 @@ rcloneconfig = "" # default at .config/rclone will be used, or specify path
 
 [rule.videos]
 profile = "videos"
+path = "/home/user/Videos"
 
 [[rule.videos.task]]
 type = "rclone"
-from = "/home/user/Videos"
-to = "drivename:backup/videos"
-remote = "drivename"
+dest = "drivename:backup/videos"
 
 [rule.downloads]
-profile = "downloads" # no profile defined = no config, even default profile
+profile = "downloads" # defaults will be used if no profile exists
+path = "/home/user/Downloads"
 cron = "@daily" # will be guaranteed to run at least once a day (even if server was offline at 00:00)
 recursive = true
 
 [[rule.downloads.task]]
 type = "copy"
-from = "/home/user/Downloads"
-to = "/home/user/archive/Downloads/%d-%m-%Y" # will replace with date
+dest = "/home/user/archive/Downloads/%d-%m-%Y" # will replace with date
 ```
 
 ## CLI commands
@@ -173,13 +185,11 @@ usage: facade [commands] [args]
 
 commands:
 	start            # Start facade.
+	status           # Show if facade instance is running and number of rules.
 	config           # Show which config file is used right now.
-	sync             # Copy entire cloud storage to another drive like USB.
-	                 # Useful for backing up cloud to another drive. 
-	                 # Can specify only a specific folder like "/backup/docs"
 	reload           # Reload configuration.
-	trigger          # Trigger specified task immediately.
-	task             # Run anonymous task for specified file/folder once.
+	trigger          # Trigger specified rule from config (adds to queue).
+	run              # Run anonymous task for specified file/folder once.
 
 options:
 	-d               # Start facade as daemon.

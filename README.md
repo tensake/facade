@@ -111,10 +111,17 @@ recursive = true
 [[profile.videos.task]]
 type = "transcode"
 videocodec = "av1"
+videoframerate = 30
+videobitrate = 3000 # Kbps
+videoresolution = "1920:1080"
+videoscale = "down"
+videopreset = "fast"
+videocrf = 24
+
 audiocodec = "opus"
-imagecodec = "jpeg"
-crf = 28 
-preset = "fast"
+audiobitrate = 128
+
+imagecodec = "avif"
 
 # Defaults for executing scripts.
 [[profile.videos.task]]
@@ -168,15 +175,37 @@ path = "/home/user/Videos"
 type = "rclone"
 dest = "drivename:backup/videos"
 
-[rule.downloads]
-profile = "downloads" # defaults will be used if no profile exists
-path = "/home/user/Downloads"
+[rule.archive]
+path = "/home/user/Archive"
 cron = "@daily" # will be guaranteed to run at least once a day (even if server was offline at 00:00)
+recursive = false
+
+[[rule.archive.task]]
+type = "copy"
+dest = "/home/user/archive/%d-%m-%Y" # will replace with date
+
+[rule.downloads]
+path = "/home/user/Downloads"
+cron = "@daily"
 recursive = true
 
+# Runs on all files matching regex, highest priority.
 [[rule.downloads.task]]
-type = "copy"
-dest = "/home/user/archive/Downloads/%d-%m-%Y" # will replace with date
+type = "remove"
+priority = 100 # highest priority
+match = ".*\\.exe$"
+trash = false
+
+# Transcode all audio/image/video files (uses defaults).
+# Default priority is 10, and this will run normally.
+[[rule.downloads.task]]
+type = "transcode"
+
+# priority = 0 means running as fallback, after all tasks have finished.
+[[rule.downloads.task]]
+type = "move"
+dest = "~/Documents/"
+priority = 0
 ```
 
 ## CLI commands

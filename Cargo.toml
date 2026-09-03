@@ -1,0 +1,15 @@
+[package]
+name = "facade"
+description = "Backup, sort and setup workflows for your files."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = "4.6.6"
+notify = "8.2.0"
+serde = "1.0.229"
+sqlx = "0.9.0"
+tokio = { version = "1.53.1", features = ["full"] }
+toml = "1.1.5"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["chrono"] }

@@ -52,16 +52,27 @@ src/
 - **Helper**: helper functions and methods for App and other things such as web api, notify watcher loop and .facade-ignore and exclusion filtering.
 
 ## Rule Pipeline
-- event handling
-- filter
-- execonstart
-- transcode
-- move
-- rclone/copy
-- webhook
-- execonfinish
-- remove
-- mark as completed and register in db
+
+Pipeline receives rule config and file path, it then builds task order and executes each task in order.
+
+### Task Order Building
+
+Rules for building the task order:
+- there can only be one type of task per file
+- tasks are sorted by their priority (described below)
+- if there match set in task, and file matches, then that task will be executed (any other with same type will not be included)
+
+### Priorities
+
+Higher numbers are executed first.
+
+- exec (start): 100
+- remove: 95
+- transcode: 50
+- move: 30
+- rclone actions: 10
+- webhook: 5
+- exec (end): 0
 
 ## Config file style
 ```toml
@@ -86,8 +97,9 @@ cron = "0 3 * * *"
 watch = false
 # Move the file to the bin if tasks completed successfully?
 trash = false
-# Should nested directories be transferred to and files in them?
-recursive = false
+# If false, only files that are in the root of the directory will be processed.
+# everything else in other nested directories will be ignored.
+recursive = true
 
 # rclone style filter for excluding objects.
 #
@@ -178,7 +190,6 @@ dest = "drivename:backup/videos"
 [rule.archive]
 path = "/home/user/Archive"
 cron = "@daily" # will be guaranteed to run at least once a day (even if server was offline at 00:00)
-recursive = false
 
 [[rule.archive.task]]
 type = "copy"
@@ -187,25 +198,21 @@ dest = "/home/user/archive/%d-%m-%Y" # will replace with date
 [rule.downloads]
 path = "/home/user/Downloads"
 cron = "@daily"
-recursive = true
 
-# Runs on all files matching regex, highest priority.
+# If file matches, this task will run and others will be skipped 
+# (remove task will finish pipeline for file automatically).
 [[rule.downloads.task]]
 type = "remove"
-priority = 100 # highest priority
 match = ".*\\.exe$"
-trash = false
+trash = false # default is true
 
 # Transcode all audio/image/video files (uses defaults).
-# Default priority is 10, and this will run normally.
 [[rule.downloads.task]]
 type = "transcode"
 
-# priority = 0 means running as fallback, after all tasks have finished.
 [[rule.downloads.task]]
 type = "move"
 dest = "~/Documents/"
-priority = 0
 ```
 
 ## CLI commands

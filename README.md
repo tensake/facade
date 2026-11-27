@@ -80,6 +80,14 @@ Every task returns one of:
 - **fail**: stop processing this file. A failure is either *retryable* (network down, file changed while processing) or *final* (corrupt file, bad config). Only retryable failures are retried.
 - **terminate**: stop the pipeline for this file without an error (used by the `remove` task).
 
+### Retrying a file
+
+After each successful task, Facade saves the task position, the rule revision, and the current file's path, size, and modification time. For example, if `transcode` and `rclone` succeed but `exec` fails with a retryable error, Facade retries `exec` with the transcoded file. `remove` runs only after `exec` succeeds.
+
+A retry can resume when the rule revision and saved file still match. If the file changed, disappeared, or the rule was edited, the previous run remains visible in `status` with the reason it cannot resume. Processing a newer file version starts a new run.
+
+Facade records a task as in progress before running it. If it crashes before recording the result, the task is marked interrupted on startup. A script, webhook, or upload may already have taken effect, so interrupted tasks with uncertain outcomes require an explicit retry.
+
 ### `match`
 
 A task with `match` only runs if the file matches. If it doesn't match, the task is skipped and the pipeline continues with the next one.
@@ -125,6 +133,12 @@ The watcher (`notify`) only reports that *something happened* at a path. It neve
 
 Cron rules have no events: each scan treats files that are unknown to the database, or changed since their recorded size/mtime, as new or edited.
 
+### First run
+
+A rule's first scan processes all existing files that pass its filters, including files already present when a root is added. For watch rules this happens on startup or when the root is added on reload. Scheduled and manual rules do it on their first run.
+
+When checking a new rule or root, Facade reports how many existing files match and flags tasks that can overwrite or remove them. Use `facade trigger <rule> --dry-run` to see the selected files and planned actions before starting the daemon. The preview reads the local config and leaves the files and processing history unchanged.
+
 ### Waiting for files that are still being written
 
 Files must be settled before a pipeline starts.
@@ -139,7 +153,7 @@ Files must be settled before a pipeline starts.
 
 **Cron rules** do no waiting: a file that isn't ready is skipped and picked up by the next scan.
 
-Files that are not ready are never written to the database, so they can't be mistaken for completed or ignored. Only final results (done, permanently failed) are recorded.
+Files waiting to settle are kept outside the run history. Facade starts recording task progress once the pipeline begins.
 
 ### Changes during a pipeline
 
@@ -156,7 +170,7 @@ Facade's own temp files (`.facade-tmp-*`) are always ignored, even with `exclude
 
 ### Avoiding loops and reprocessing
 
-- A file's identity is `(rule, path, size, mtime)`. Files with a recorded identity are skipped on restarts and cron scans. There is no hashing on the normal path.
+- A file's identity is `(rule, path, size, mtime)`. Restarts and cron scans skip versions with a final result. Unfinished runs follow the retry rules above. There is no hashing on the normal path.
 - After Facade writes a file into a watched folder (transcode swap, `move`, `copy`), it stats the final file and records its `(path, size, mtime)` as produced by Facade. The resulting watcher event matches that record and is ignored. Events for paths owned by a running pipeline are also ignored while it runs.
 
 ### Renames
@@ -171,7 +185,7 @@ Facade's own temp files (`.facade-tmp-*`) are always ignored, even with `exclude
 ## Database
 
 - **Rule logs**: when each rule was triggered and how it ended. `@daily` catch-up relies on the persisted last-run time here.
-- **File logs**: which files were processed, keyed by `(rule, path, size, mtime)`, with result and final state, including files left in a failed state, and which files were produced by Facade.
+- **File logs**: processing runs keyed by `(rule, path, size, mtime)`, with task progress, retry or interruption state, and final result. Facade also records which files it produced for watcher loop prevention.
 
 ## Web API and security
 
@@ -336,10 +350,12 @@ usage: facade [commands] [args]
 
 commands:
 	start            # Start facade.
-	status           # Show if facade instance is running and number of rules.
+	status           # Show daemon and rule status, including failures and pending retries.
 	config           # Show which config file is used right now.
+	check            # Validate config and tool dependencies and report first-run scope.
 	reload           # Reload configuration.
-	trigger          # Trigger specified rule from config (adds to server queue).
+	trigger <rule>   # Queue a configured rule on the daemon.
+	trigger <rule> --dry-run  # Preview selected files and actions without queueing work.
 	run              # Run anonymous task for specified file/folder once.
 	                 # This does not require a running server.
 

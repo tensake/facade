@@ -1,0 +1,107 @@
+# Copy this file to ~/.config/facade/config.toml, or pass it with --config FILE.
+checkupdate = true
+
+# Set FACADE_SECRET in the daemon and CLI environments or in a .env file.
+# On a trusted machine, noauth = true lets local clients use the daemon without a secret.
+noauth = false
+
+# Rule Example, you can use this example as a guide to help you set up your workflow.
+# Or if you know what you are doing just remove this.
+# This rule firstly transcodes a video to a smaller format, then runs a sorter script,
+# then, uploads the file to remote drive and deletes locally to save space.
+
+# [rule.videos]
+# Path to directory to watch
+# path = "/home/user/Videos-staging"
+# Set true to process existing and new files automatically.
+# watch = false
+# or use cron for scheduling. You can also use tags like @daily.
+# cron = "30 3 * * *"
+#
+# Optional fields:
+# recursive = true # Should we include subdirectories?
+# on = ["new"] # On what event should the rule trigger? You can also set "edit" and "delete".
+#
+# You can also set filters too. Use array like ["*.mp4"] to ignore mp4s.
+# Exclude filter supports multiple matches, you can also create .facade-ignore file in the directory
+# and set rclone-style filter there. If exclude is set to false it will disable all filters for the rule.
+# Facade will always ignore its own file.
+# exclude = false
+
+# Tasks
+# Each task will have type, match and group fields.
+# type is the name of task. These are all available tasks:
+# rclone, transcode, webhook, copy, move, exec, remove
+#
+# match is optional expression to only include files that match the expression.
+#
+# group is needed if you need to pick what task to run. The first matching task will run
+#
+# when_failed = true will run the task when an unrecoverable error happens.
+
+# Transcode task, this will run first because this is first task defined in rule.
+# You dont have to configure everything for transcoding to work.
+# [[rule.videos.task]]
+# type = "transcode"
+# match = '(?i)\.mp4$'
+#
+# videocodec = "hevc"
+# videopreset = "veryfast"
+# videocrf = 24
+# videopixfmt = "yuv420p10le"
+# videoresolution = "1920:1080"
+# videoscale = "pad"
+# videoframerate = 30
+# videomaxrate = 3000 # kbps, using the buffer below.
+# videobufsize = 6000 # kilobits
+# audiocodec = "opus"
+# audiobitrate = 128 # kbps
+
+# Run a sort script. It reads FACADE_PATH and prints one JSON object to stdout.
+# Script can print {"move_to":"path/to/clip.mp4"} to change output location.
+# Paths must be relative to the rclone destination.
+# [[rule.videos.task]]
+# type = "exec"
+# match = '(?i)\.mp4$'
+#
+# path = "/home/user/scripts/sort-video.py"
+# output = "json"
+
+# Upload to remote using rclone. Verify the remote copy by SHA-256.
+# [[rule.videos.task]]
+# type = "rclone"
+# match = '(?i)\.mp4$'
+#
+# dest = "teldrive:/data/media/video"
+# rcloneimmutable = true # You can forward flags to rclone by adding 'rclone' prefix.
+# verify = true
+
+# Trash the file at the end.
+# [[rule.videos.task]]
+# type = "remove"
+# match = '(?i)\.mp4$'
+#
+# trash = true
+# delete_empty_dirs = true # Remove empty parent folders up to the rule's path. Default: false.
+
+# Send a webhook on success.
+# [[rule.videos.task]]
+# type = "webhook"
+# match = '(?i)\.mp4$'
+#
+# method = "POST"
+# url = "https://example.com/webhook"
+# Set WEBHOOK_TOKEN in .env beside this config. Use ${NAME} in string values.
+# header = { Authorization = "Bearer ${WEBHOOK_TOKEN}" }
+# json = '{"content":"{file_path} processed successfully"}'
+
+# Send a webhook on final failure.
+# [[rule.videos.task]]
+# type = "webhook"
+# match = '(?i)\.mp4$'
+#
+# when_failed = true
+# method = "POST"
+# url = "https://example.com/webhook"
+# header = { Authorization = "Bearer ${WEBHOOK_TOKEN}" }
+# json = '{"content":"{file_path} failed to process"}'

@@ -1,15 +1,36 @@
 [package]
 name = "facade"
-description = "Backup, sort and setup workflows for your files."
+description = "An all-in-one app for setting up workflows for your files."
+license-file = "LICENSE"
+repository = "https://github.com/tensake/facade"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-clap = "4.6.6"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = "0.4"
+clap = { version = "4.6.6", features = ["derive"] }
+croner = "4.0.3"
+dotenvy = "0.15"
+globset = "0.4"
+hex = "0.4"
+indexmap = { version = "2", features = ["serde"] }
 notify = "8.2.0"
-serde = "1.0.229"
-sqlx = "0.9.0"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+ring = "0.17"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio", "derive"] }
+subtle = "2"
+tempfile = "3"
 tokio = { version = "1.53.1", features = ["full"] }
-toml = "1.1.5"
+toml = { version = "1.1.5", features = ["preserve_order"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["chrono"] }
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+url = "2"
+walkdir = "2"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -1,0 +1,156 @@
+name: Release Facade
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: facade-release-${{ github.ref }}
+
+jobs:
+  archives:
+    name: ${{ matrix.target }} archive
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      FACADE_RELEASE_PUBLIC_KEY: ${{ vars.FACADE_RELEASE_PUBLIC_KEY }}
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: ${{ startsWith(matrix.target, 'aarch64-') && 'arm64' || 'x64' }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config
+      - name: Build, test, and package
+        shell: bash
+        run: |
+          if [[ ! "$FACADE_RELEASE_PUBLIC_KEY" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo 'Set the FACADE_RELEASE_PUBLIC_KEY repository variable to the hex Ed25519 public key.' >&2
+            exit 1
+          fi
+          cargo test --locked --release --all-targets --target "$RUST_TARGET"
+          cargo build --locked --release --bin facade --target "$RUST_TARGET"
+          binary="target/$RUST_TARGET/release/facade"
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          python packaging/release.py "$GITHUB_REF_NAME" "${RUNNER_OS,,}" "${RUST_TARGET%%-*}" "$binary" dist
+      - name: Test Linux installer
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          work=$(mktemp -d)
+          python -m zipfile -e dist/*.zip "$work/archive"
+          PREFIX="$work/install" sh "$work/archive/install.sh"
+          [[ "$("$work/install/bin/facade" --version)" == "facade ${GITHUB_REF_NAME#v}" ]]
+          test "$(cat "$work/install/share/facade/install-kind")" = archive-v1
+      - name: Test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'facade-install-test'
+          $archive = Get-ChildItem -Path dist -Filter '*.zip' -File
+          $prefix = Join-Path $work 'install'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath (Join-Path $work 'archive')
+          & (Join-Path $work 'archive/install.ps1') -Prefix $prefix
+          $version = & (Join-Path $prefix 'bin/facade.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne ('facade ' + $env:GITHUB_REF_NAME.Substring(1))) {
+            throw 'The installed executable did not report the release version.'
+          }
+          if ((Get-Content (Join-Path $prefix 'share/facade/install-kind')) -ne 'archive-v1') {
+            throw 'The installer did not register the archive installation.'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  arch:
+    name: Arch Linux x86-64 package
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git rust cmake
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and inspect the package
+        shell: bash
+        run: |
+          useradd --create-home builder
+          cp -a "$GITHUB_WORKSPACE" /tmp/facade-build
+          chown -R builder:builder /tmp/facade-build
+          cd /tmp/facade-build/packaging/arch
+          runuser -u builder -- makepkg --noconfirm
+          mkdir "$GITHUB_WORKSPACE/dist"
+          cp -- *.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+          package=$(find "$GITHUB_WORKSPACE/dist" -name '*.pkg.tar.zst' -print -quit)
+          bsdtar -xf "$package" -C /tmp/facade-build usr/bin/facade
+          [[ "$(/tmp/facade-build/usr/bin/facade --version)" == "facade ${GITHUB_REF_NAME#v}" ]]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  draft:
+    name: Sign assets and create the draft release
+    needs: [archives, arch]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sign release checksums
+        shell: bash
+        env:
+          PUBLIC_KEY: ${{ vars.FACADE_RELEASE_PUBLIC_KEY }}
+          SIGNING_KEY: ${{ secrets.FACADE_RELEASE_SIGNING_KEY }}
+        run: |
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/facade-release-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "${SIGNING_KEY:?Set FACADE_RELEASE_SIGNING_KEY to the Ed25519 private key PEM}" > "$key"
+          actual=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+          if [[ "$actual" != "${PUBLIC_KEY,,}" ]]; then
+            echo 'The release signing key does not match FACADE_RELEASE_PUBLIC_KEY.' >&2
+            exit 1
+          fi
+          cd dist
+          sha256sum -- *.zip *.pkg.tar.zst > SHA256SUMS
+          openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig
+          test "$(wc -c < SHA256SUMS.sig)" -eq 64
+      - name: Create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Facade $GITHUB_REF_NAME" "${flags[@]}"

@@ -1,0 +1,37 @@
+pkgname=facade
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='An all-in-one app for setting up workflows for your files.'
+arch=('x86_64')
+url='https://github.com/tensake/facade'
+license=('GPL-3.0-only')
+depends=('glibc' 'libgcc')
+makedepends=('rust' 'cmake')
+optdepends=('ffmpeg: media transcoding' 'rclone: copying to remote storage')
+# GCC LTO objects from native dependencies cannot be linked by Rust's LLVM linker.
+options=('!lto')
+
+# Build from the tagged checkout that contains this recipe.
+prepare() {
+    cd "$startdir/../.."
+    local version
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+    if [[ "${version//-/_}" != "$pkgver" ]]; then
+        printf 'PKGBUILD pkgver must match Cargo.toml (%s)\n' "$version" >&2
+        return 1
+    fi
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+    cd "$startdir/../.."
+    export CARGO_TARGET_DIR="$srcdir/target"
+    FACADE_INSTALL_KIND=arch cargo build --release --frozen --bin facade
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 "$srcdir/target/release/facade" "$pkgdir/usr/bin/facade"
+    install -Dm644 config.example.toml "$pkgdir/usr/share/facade/config.example.toml"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/facade/LICENSE"
+}

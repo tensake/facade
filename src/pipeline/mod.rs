@@ -391,7 +391,11 @@ pub async fn run_anonymous(database: &Path, path: PathBuf, task: Task) -> Result
         .start_rule("run", &revision, Source::Cli, None)
         .await
         .map_err(db_error)?;
-    let (totals, errors) = queue::scan(&writer.db, &pipeline, &run, &plan).await;
+    let (totals, errors) = if task.rclone_directory_mode().is_some() {
+        queue::rclone_directory(&run, &plan.roots[0], None, std::slice::from_ref(&task)).await
+    } else {
+        queue::scan(&writer.db, &pipeline, &run, &plan).await
+    };
     let reason = (!errors.is_empty()).then(|| errors.join("\n"));
     writer
         .db

@@ -1,25 +1,42 @@
 use std::{
     ffi::{OsStr, OsString},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncReadExt, process::Command};
 
-use super::{Failure, Output, expand_home, filesystem, process, required, string};
+use super::{Failure, Output, TaskContext, expand_home, filesystem, process, required, string};
 use crate::{config::Task, db::Version};
 
-pub(super) async fn run(
-    task: &Task,
-    current: &Version,
-    route: Option<&str>,
-) -> Result<Output, Failure> {
+mod directory;
+pub(crate) use directory::{run_directory, source_directory};
+
+pub(super) async fn run(task: &Task, ctx: &TaskContext<'_>) -> Result<Output, Failure> {
+    let current = ctx.current;
     let verify_upload = task.options.get("verify").and_then(toml::Value::as_bool) == Some(true);
     let dest = required(task, "dest")?;
     let name = current
         .path
         .file_name()
         .ok_or_else(|| Failure::final_error("source has no file name"))?;
+    let preserve_path = task
+        .options
+        .get("preserve_path")
+        .and_then(toml::Value::as_bool)
+        == Some(true);
+    let relative;
+    let components: Vec<&OsStr> = if let Some(route) = ctx.move_to {
+        filesystem::move_components(route)?
+            .into_iter()
+            .map(OsStr::new)
+            .collect()
+    } else if preserve_path {
+        relative = relative_path(ctx, name).await?;
+        relative.iter().collect()
+    } else {
+        vec![name]
+    };
     let local = !is_remote(dest);
     let target = if local {
         let path = expand_home(dest)?;
@@ -30,38 +47,32 @@ pub(super) async fn run(
                 .map_err(|err| Failure::io("could not resolve rclone destination", err))?
                 .join(path)
         };
-        match route {
-            Some(route) => {
-                tokio::fs::create_dir_all(&path)
-                    .await
-                    .map_err(|err| Failure::io("could not prepare rclone destination", err))?;
-                filesystem::routed_destination(&path, route)
-                    .await?
-                    .into_os_string()
-            }
-            None => path.join(name).into_os_string(),
+        if ctx.move_to.is_some() || preserve_path {
+            tokio::fs::create_dir_all(&path)
+                .await
+                .map_err(|err| Failure::io("could not prepare rclone destination", err))?;
+            filesystem::destination_for_components(&path, &components)
+                .await?
+                .into_os_string()
+        } else {
+            path.join(name).into_os_string()
         }
     } else {
         let mut target = OsString::from(dest);
         if !dest.ends_with([':', '/']) {
             target.push("/");
         }
-        target.push(route.map_or(name, OsStr::new));
+        target.push(components[0]);
+        for component in &components[1..] {
+            target.push("/");
+            target.push(component);
+        }
         target
     };
     let mut cmd = process::command("rclone");
     cmd.arg("copyto");
     add_config(&mut cmd, task)?;
-    for (key, value) in &task.options {
-        let Some(flag) = key.strip_prefix("rclone").filter(|flag| *flag != "config") else {
-            continue;
-        };
-        let value = value
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| value.to_string());
-        cmd.arg(format!("--{flag}={value}"));
-    }
+    add_flags(&mut cmd, task, |_| true);
     let before = if local && Path::new(&target) != current.path {
         Version::read((&target).into()).await.ok()
     } else {
@@ -98,6 +109,43 @@ pub(super) async fn run(
         file,
         ..Output::default()
     })
+}
+
+async fn relative_path(ctx: &TaskContext<'_>, name: &OsStr) -> Result<PathBuf, Failure> {
+    let [root] = ctx.roots else {
+        return Err(Failure::final_error(
+            "rclone preserve_path requires exactly one source path",
+        ));
+    };
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|err| Failure::io("could not resolve rclone source root", err))?;
+    let relative = ctx
+        .current
+        .path
+        .strip_prefix(root)
+        .map_err(|_| Failure::final_error("rclone source is outside the rule path"))?;
+    Ok(if relative.as_os_str().is_empty() {
+        PathBuf::from(name)
+    } else {
+        relative.to_owned()
+    })
+}
+
+fn add_flags(cmd: &mut Command, task: &Task, include: impl Fn(&str) -> bool) {
+    for (key, value) in &task.options {
+        let Some(flag) = key
+            .strip_prefix("rclone")
+            .filter(|flag| *flag != "config" && include(flag))
+        else {
+            continue;
+        };
+        let value = value
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| value.to_string());
+        cmd.arg(format!("--{flag}={value}"));
+    }
 }
 
 fn add_config(cmd: &mut Command, task: &Task) -> Result<(), Failure> {

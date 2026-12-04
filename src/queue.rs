@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    config::{Event, Rule},
+    config::{Event, Exclude, Rule, Task},
     db::{Database, Outcome, RuleRun, Source, Totals, Version},
     helper::{
         files::{self, ScanPlan},
@@ -11,6 +11,7 @@ use crate::{
         watcher::Change,
     },
     pipeline::Pipeline,
+    tasks::{self, TaskContext},
 };
 
 const CAPACITY: usize = 64;
@@ -56,7 +57,17 @@ pub(crate) async fn run(
             Job::Scan(_, finished) => {
                 completed = finished;
                 tracing::info!(rule = name, source = source.name(), "running rule scan");
-                scan(db, &pipeline, &run, scan_plan).await
+                if rule.directory_rclone().is_some() {
+                    rclone_directory(
+                        &run,
+                        &scan_plan.roots[0],
+                        rule.exclude.as_ref(),
+                        &rule.tasks,
+                    )
+                    .await
+                } else {
+                    scan(db, &pipeline, &run, scan_plan).await
+                }
             }
             Job::File {
                 path,
@@ -97,6 +108,39 @@ pub(crate) async fn run(
         }
     }
     Ok(())
+}
+
+pub(crate) async fn rclone_directory(
+    run: &RuleRun<'_>,
+    root: &Path,
+    exclude: Option<&Exclude>,
+    tasks: &[Task],
+) -> (Totals, Vec<String>) {
+    let (transfer, webhooks) = tasks
+        .split_first()
+        .expect("validated directory rclone rule");
+    let transfer_error = tasks::run_rclone_directory(transfer, root, exclude, false)
+        .await
+        .err();
+    let failed = transfer_error.is_some();
+    let mut errors: Vec<_> = transfer_error
+        .into_iter()
+        .map(|failure| failure.message)
+        .collect();
+    let source = Version::removed(root.to_owned());
+    let context = TaskContext {
+        current: &source,
+        trigger: run.source.name(),
+        rule: run.name,
+        move_to: None,
+        roots: &[],
+    };
+    for task in webhooks.iter().filter(|task| task.when_failed == failed) {
+        if let Err(failure) = tasks::run(task, &context).await {
+            errors.push(failure.message);
+        }
+    }
+    (Totals::default(), errors)
 }
 
 pub(crate) async fn scan(

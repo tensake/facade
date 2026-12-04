@@ -30,6 +30,14 @@ pub struct Rule {
     pub tasks: Vec<Task>,
 }
 
+impl Rule {
+    pub(crate) fn directory_rclone(&self) -> Option<&Task> {
+        self.tasks
+            .iter()
+            .find(|task| task.rclone_directory_mode().is_some())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Event {
@@ -69,6 +77,12 @@ pub struct Task {
 }
 
 impl Task {
+    pub(crate) fn rclone_directory_mode(&self) -> Option<&str> {
+        (self.kind == TaskKind::Rclone)
+            .then(|| self.options.get("mode").and_then(toml::Value::as_str))
+            .flatten()
+    }
+
     pub(crate) fn shares_group(&self, other: &Self) -> bool {
         self.group.is_some() && self.group == other.group && self.when_failed == other.when_failed
     }

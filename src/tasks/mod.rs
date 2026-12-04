@@ -3,6 +3,9 @@ mod process;
 mod rclone;
 mod transcoder;
 mod webhook;
+pub(crate) use rclone::{
+    run_directory as run_rclone_directory, source_directory as rclone_source_directory,
+};
 pub(crate) use transcoder::dimensions;
 pub(crate) use webhook::headers as webhook_headers;
 
@@ -102,7 +105,7 @@ pub(crate) async fn run(task: &Task, ctx: &TaskContext<'_>) -> Result<Output, Fa
         TaskKind::Move => filesystem::transfer(task, ctx.current, true, ctx.move_to).await,
         TaskKind::Remove => filesystem::remove(task, ctx.current, ctx.roots).await,
         TaskKind::Transcode => transcoder::run(task, ctx.current).await,
-        TaskKind::Rclone => rclone::run(task, ctx.current, ctx.move_to).await,
+        TaskKind::Rclone => rclone::run(task, ctx).await,
         TaskKind::Exec => process::exec(task, ctx).await,
         TaskKind::Webhook => webhook::run(task, ctx).await,
     }

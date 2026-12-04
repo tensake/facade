@@ -75,6 +75,7 @@ noauth = false
 # dest = "teldrive:/data/media/video"
 # rcloneimmutable = true # You can forward flags to rclone by adding 'rclone' prefix.
 # verify = true
+# preserve_path = true # Keep paths relative to the rule's single source. An explicit move_to takes priority.
 
 # Trash the file at the end.
 # [[rule.videos.task]]
@@ -105,3 +106,15 @@ noauth = false
 # url = "https://example.com/webhook"
 # header = { Authorization = "Bearer ${WEBHOOK_TOKEN}" }
 # json = '{"content":"{file_path} failed to process"}'
+
+# Scheduled directory backup. Use mode = "sync" to remove destination-only files.
+# [rule.backup]
+# path = "/home/user"
+# cron = "0 7 * * *"
+# exclude = ["+ /documents/**", "- *"]
+#
+# [[rule.backup.task]]
+# type = "rclone"
+# mode = "copy"
+# dest = "backup:home"
+# verify = true

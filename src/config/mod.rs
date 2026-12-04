@@ -79,6 +79,36 @@ impl Rule {
             errors.push(format!("{label}: {err}"));
         }
 
+        if self.directory_rclone().is_some() {
+            if self.watch || !self.recursive || self.path.len() != 1 {
+                errors.push(format!(
+                    "{label}: directory rclone requires one source directory, recursive = true, and watch = false"
+                ));
+            }
+            if self
+                .tasks
+                .first()
+                .is_none_or(|task| task.rclone_directory_mode().is_none())
+                || self.tasks.iter().skip(1).any(|task| {
+                    task.kind != TaskKind::Webhook || task.group.is_some() || task.pattern.is_some()
+                })
+            {
+                errors.push(format!(
+                    "{label}: directory rclone must be the first task and may only be followed by unconditional or when_failed webhooks"
+                ));
+            }
+        }
+        if self.path.len() != 1
+            && self.tasks.iter().any(|task| {
+                task.kind == TaskKind::Rclone
+                    && task.options.get("preserve_path").and_then(Value::as_bool) == Some(true)
+            })
+        {
+            errors.push(format!(
+                "{label}: rclone preserve_path requires exactly one source path"
+            ));
+        }
+
         self.validate_tasks(&label, errors, warnings);
     }
 
@@ -149,6 +179,16 @@ impl Task {
         {
             errors.push(format!("{label}: invalid match regex: {err}"));
         }
+        if self.rclone_directory_mode().is_some()
+            && (self.when_failed
+                || self.pattern.is_some()
+                || self.group.is_some()
+                || self.options.get("preserve_path").and_then(Value::as_bool) == Some(true))
+        {
+            errors.push(format!(
+                "{label}: directory rclone preserves paths and cannot use preserve_path, match, group, or when_failed"
+            ));
+        }
 
         match self.kind {
             TaskKind::Rclone | TaskKind::Copy | TaskKind::Move => {
@@ -185,7 +225,8 @@ impl Task {
                 | (TaskKind::Webhook, "url")
                 | (TaskKind::Exec, "path") => continue,
                 (TaskKind::Exec, "output") => value.as_str() == Some("json"),
-                (TaskKind::Rclone, "verify") => value.is_bool(),
+                (TaskKind::Rclone, "verify" | "preserve_path") => value.is_bool(),
+                (TaskKind::Rclone, "mode") => matches!(value.as_str(), Some("copy" | "sync")),
                 (TaskKind::Rclone, "rcloneconfig") => value.is_str(),
                 (TaskKind::Rclone, "rclonedry-run") if value.as_bool() != Some(false) => {
                     errors.push(format!(

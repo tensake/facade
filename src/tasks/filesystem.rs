@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs::FileTimes,
     path::{Path, PathBuf},
 };
@@ -110,6 +111,14 @@ pub(super) fn move_components(path: &str) -> Result<Vec<&str>, Failure> {
 
 pub(super) async fn routed_destination(root: &Path, route: &str) -> Result<PathBuf, Failure> {
     let parts = move_components(route)?;
+    let parts: Vec<_> = parts.into_iter().map(OsStr::new).collect();
+    destination_for_components(root, &parts).await
+}
+
+pub(super) async fn destination_for_components(
+    root: &Path,
+    parts: &[&OsStr],
+) -> Result<PathBuf, Failure> {
     let (name, parents) = parts.split_last().expect("validated route is nonempty");
     let mut directory = root.to_owned();
     for parent in parents {

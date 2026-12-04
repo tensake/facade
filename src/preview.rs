@@ -8,6 +8,7 @@ use crate::{
     db::{self, Version},
     helper::files::{self, ScanPlan},
     pipeline::Pipeline,
+    tasks,
 };
 
 pub(crate) async fn report(
@@ -61,6 +62,35 @@ async fn preview_rule(
     rule: &Rule,
     details: bool,
 ) -> Result<(), String> {
+    if let Some(task) = rule.directory_rclone() {
+        let mode = task.rclone_directory_mode().expect("directory rclone mode");
+        let root = Path::new(&rule.path[0]);
+        let dest = task
+            .options
+            .get("dest")
+            .and_then(toml::Value::as_str)
+            .expect("validated destination");
+        let _ = writeln!(
+            out,
+            "Rule {name:?}: rclone {mode} {} -> {dest}",
+            root.display()
+        );
+        if details {
+            let result = tasks::run_rclone_directory(task, root, rule.exclude.as_ref(), true)
+                .await
+                .map_err(|failure| failure.message)?;
+            if mode == "sync" {
+                out.push_str("  - destination-only file may be deleted\n");
+            }
+            out.push_str(&result);
+        } else {
+            tasks::rclone_source_directory(root)
+                .await
+                .map_err(|failure| failure.message)?;
+        }
+        return Ok(());
+    }
+
     let mut scan = files::scan(ScanPlan::for_rule(rule)?, false).await?;
     let mut eligible = Vec::new();
     for path in scan.files {

@@ -64,6 +64,16 @@ facade start
 
 To start Facade automatically, configure your system to run `facade start` when you log in.
 
+### Rclone backups
+
+The default `rclone` task copies individual files. `recursive = true` includes subdirectories in the scan. Set `preserve_path = true` on the task to keep paths relative to the rule's single source. An explicit `move_to` route takes priority.
+
+For a scheduled or manually triggered directory backup, set `mode = "copy"` on the first `rclone` task. Use one source directory with `recursive = true` and `watch = false`. Both directory modes preserve subdirectories. `copy` keeps destination-only files. `sync` can delete them, including when the source directory is empty.
+
+Directory modes pass `exclude` rules to rclone in order and use rclone's filtering defaults. Facade's per-file scan defaults and `.facade-ignore` apply to individual-file rules. `verify = true` runs `rclone check --download` after the directory transfer. Additional `webhook` tasks run once per backup on success or with `when_failed = true` on failure.
+
+Run `facade check` to validate the rule and `facade trigger backup --dry-run` to see rclone's transfer plan without changing files or sending webhooks.
+
 ### Stay up-to-date
 
 `facade update` updates release archive installations automatically. For Arch packages and Cargo installs, it tells you how to update.

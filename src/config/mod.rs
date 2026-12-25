@@ -1,40 +1,178 @@
 mod environment;
 mod types;
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
+use indexmap::IndexMap;
 use toml::Value;
 
 pub use types::{Config, Event, Exclude, Rule, Task, TaskKind};
+use types::{IncludeFile, RootConfig};
 
 impl Config {
     pub fn load(path: &Path) -> Result<(Self, Vec<String>), String> {
-        let source = fs::read_to_string(path)
-            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
-        let mut values = toml::from_str(&source)
-            .map_err(|err| format!("could not parse {}:\n{err}", path.display()))?;
-        environment::resolve(&mut values, path)
-            .map_err(|err| format!("invalid configuration in {}: {err}", path.display()))?;
-        let config: Self = values
+        let values = read_toml(path, path)?;
+        let root: RootConfig = values
             .try_into()
             .map_err(|err| format!("could not parse {}:\n{err}", path.display()))?;
 
-        let mut errors = Vec::new();
-        let mut warnings = Vec::new();
-        for (name, rule) in &config.rules {
-            rule.validate(name, &mut errors, &mut warnings);
-        }
+        let canonical = fs::canonicalize(path)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+        let mut loader = Loader {
+            env_root: path,
+            stack: vec![canonical.clone()],
+            loaded: HashSet::from([canonical]),
+            rules: IndexMap::new(),
+            sources: HashMap::new(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        };
 
-        if errors.is_empty() {
-            Ok((config, warnings))
+        loader.load_includes(path, &root.include)?;
+        loader.merge_rules(path, false, root.rules);
+
+        if loader.errors.is_empty() {
+            Ok((
+                Self {
+                    checkupdate: root.checkupdate,
+                    noauth: root.noauth,
+                    rules: loader.rules,
+                },
+                loader.warnings,
+            ))
         } else {
             Err(format!(
                 "invalid configuration in {}:\n  {}",
                 path.display(),
-                errors.join("\n  ")
+                loader.errors.join("\n  ")
             ))
         }
     }
+}
+
+struct Loader<'a> {
+    env_root: &'a Path,
+    stack: Vec<PathBuf>,
+    loaded: HashSet<PathBuf>,
+    rules: IndexMap<String, Rule>,
+    sources: HashMap<String, PathBuf>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+}
+
+impl Loader<'_> {
+    fn load_includes(&mut self, base_file: &Path, entries: &[String]) -> Result<(), String> {
+        for entry in entries {
+            let include_path = resolve_include_path(base_file, entry).map_err(|err| {
+                format!("invalid configuration in {}: {err}", base_file.display())
+            })?;
+            let canonical = fs::canonicalize(&include_path).map_err(|err| {
+                format!(
+                    "could not read {} (included from {}): {err}",
+                    include_path.display(),
+                    base_file.display()
+                )
+            })?;
+            if let Some(pos) = self.stack.iter().position(|item| item == &canonical) {
+                let mut cycle: Vec<String> = self.stack[pos..]
+                    .iter()
+                    .map(|item| item.display().to_string())
+                    .collect();
+                cycle.push(canonical.display().to_string());
+                return Err(format!("include cycle detected: {}", cycle.join(" -> ")));
+            }
+            if !self.loaded.insert(canonical.clone()) {
+                return Err(format!(
+                    "invalid configuration in {}: duplicate include {}",
+                    base_file.display(),
+                    include_path.display()
+                ));
+            }
+
+            let values = read_toml(&include_path, self.env_root)?;
+            let file: IncludeFile = values
+                .try_into()
+                .map_err(|err| format!("could not parse {}:\n{err}", include_path.display()))?;
+
+            self.stack.push(canonical);
+            self.load_includes(&include_path, &file.include)?;
+            self.stack.pop();
+
+            self.merge_rules(&include_path, true, file.rules);
+        }
+        Ok(())
+    }
+
+    fn merge_rules(&mut self, source: &Path, is_include: bool, incoming: IndexMap<String, Rule>) {
+        for (name, rule) in incoming {
+            if let Some(existing) = self.sources.get(&name) {
+                self.errors.push(format!(
+                    "duplicate rule {name:?} (defined in {} and {})",
+                    existing.display(),
+                    source.display()
+                ));
+                continue;
+            }
+            let mut rule_errors = Vec::new();
+            let mut rule_warnings = Vec::new();
+            rule.validate(&name, &mut rule_errors, &mut rule_warnings);
+            if is_include {
+                let prefix = source.display();
+                self.errors
+                    .extend(rule_errors.into_iter().map(|err| format!("{prefix}: {err}")));
+                self.warnings.extend(
+                    rule_warnings
+                        .into_iter()
+                        .map(|warn| format!("{prefix}: {warn}")),
+                );
+            } else {
+                self.errors.extend(rule_errors);
+                self.warnings.extend(rule_warnings);
+            }
+            self.sources.insert(name.clone(), source.to_path_buf());
+            self.rules.insert(name, rule);
+        }
+    }
+}
+
+fn read_toml(path: &Path, env_root: &Path) -> Result<Value, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let mut values = toml::from_str(&source)
+        .map_err(|err| format!("could not parse {}:\n{err}", path.display()))?;
+    environment::resolve(&mut values, env_root)
+        .map_err(|err| format!("invalid configuration in {}: {err}", path.display()))?;
+    Ok(values)
+}
+
+fn resolve_include_path(base_file: &Path, entry: &str) -> Result<PathBuf, String> {
+    if entry.trim().is_empty() {
+        return Err("include entries must not be blank".into());
+    }
+    let expanded =
+        if entry == "~" || entry.starts_with("~/") || cfg!(windows) && entry.starts_with("~\\") {
+            let home = std::env::home_dir()
+                .ok_or_else(|| "could not resolve home directory".to_string())?;
+            if entry == "~" {
+                home
+            } else {
+                home.join(&entry[2..])
+            }
+        } else {
+            PathBuf::from(entry)
+        };
+    if expanded.is_absolute() {
+        return Ok(expanded);
+    }
+    let parent = base_file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(expanded))
 }
 
 impl Rule {
@@ -330,4 +468,245 @@ impl Task {
 
 fn nonblank_string(value: &Value) -> bool {
     value.as_str().is_some_and(|value| !value.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn loads_included_rule_files_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(
+            &main,
+            r#"
+checkupdate = true
+noauth = true
+include = ["rules/first.toml", "rules/second.toml"]
+
+[rule.main]
+path = "/tmp/main"
+[[rule.main.task]]
+type = "remove"
+"#,
+        );
+        write_file(
+            &dir.path().join("rules/first.toml"),
+            r#"
+[rule.first]
+path = "/tmp/first"
+[[rule.first.task]]
+type = "remove"
+"#,
+        );
+        write_file(
+            &dir.path().join("rules/second.toml"),
+            r#"
+[rule.second]
+path = "/tmp/second"
+[[rule.second.task]]
+type = "remove"
+"#,
+        );
+
+        let (config, warnings) = Config::load(&main).unwrap();
+        assert!(warnings.is_empty());
+        assert!(config.checkupdate);
+        assert!(config.noauth);
+        let names: Vec<_> = config.rules.keys().map(String::as_str).collect();
+        assert_eq!(names, vec!["first", "second", "main"]);
+    }
+
+    #[test]
+    fn supports_single_include_string_and_nested_relative_includes() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(&main, r#"include = "rules/media.toml""#);
+        write_file(
+            &dir.path().join("rules/media.toml"),
+            r#"
+include = ["nested/videos.toml"]
+
+[rule.photos]
+path = "/tmp/photos"
+[[rule.photos.task]]
+type = "remove"
+"#,
+        );
+        write_file(
+            &dir.path().join("rules/nested/videos.toml"),
+            r#"
+[rule.videos]
+path = "/tmp/videos"
+[[rule.videos.task]]
+type = "remove"
+"#,
+        );
+
+        let (config, _) = Config::load(&main).unwrap();
+        let names: Vec<_> = config.rules.keys().map(String::as_str).collect();
+        assert_eq!(names, vec!["videos", "photos"]);
+    }
+
+    #[test]
+    fn resolves_env_from_main_config_dir_in_included_files_and_include_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(
+            &dir.path().join(".env"),
+            "FACADE_INC_DIR=rules\nFACADE_INC_TOKEN=secret123\n",
+        );
+        write_file(&main, r#"include = ["${FACADE_INC_DIR}/notify.toml"]"#);
+        write_file(
+            &dir.path().join("rules/notify.toml"),
+            r#"
+[rule.notify]
+path = "/tmp/notify"
+[[rule.notify.task]]
+type = "webhook"
+url = "https://example.test/hook?token=${FACADE_INC_TOKEN}"
+"#,
+        );
+
+        let (config, _) = Config::load(&main).unwrap();
+        assert_eq!(
+            config.rules["notify"].tasks[0]
+                .options
+                .get("url")
+                .and_then(Value::as_str),
+            Some("https://example.test/hook?token=secret123")
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_rules_across_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(
+            &main,
+            r#"
+include = ["rules/a.toml", "rules/b.toml"]
+
+[rule.videos]
+path = "/tmp/main"
+[[rule.videos.task]]
+type = "remove"
+"#,
+        );
+        write_file(
+            &dir.path().join("rules/a.toml"),
+            r#"
+[rule.videos]
+path = "/tmp/a"
+[[rule.videos.task]]
+type = "remove"
+"#,
+        );
+        write_file(
+            &dir.path().join("rules/b.toml"),
+            r#"
+[rule.videos]
+path = "/tmp/b"
+[[rule.videos.task]]
+type = "remove"
+"#,
+        );
+
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("duplicate rule \"videos\""), "{err}");
+    }
+
+    #[test]
+    fn detects_self_and_mutual_include_cycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(&main, r#"include = ["config.toml"]"#);
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("include cycle detected"), "{err}");
+
+        let a = dir.path().join("a.toml");
+        let b = dir.path().join("b.toml");
+        write_file(&main, r#"include = ["a.toml"]"#);
+        write_file(&a, r#"include = ["b.toml"]"#);
+        write_file(&b, r#"include = ["a.toml"]"#);
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("include cycle detected"), "{err}");
+    }
+
+    #[test]
+    fn rejects_duplicate_includes_including_diamond_and_dotdot() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(&main, r#"include = ["rules/a.toml", "rules/../rules/a.toml"]"#);
+        write_file(&dir.path().join("rules/a.toml"), "");
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("duplicate include"), "{err}");
+
+        write_file(&main, r#"include = ["rules/a.toml", "rules/b.toml"]"#);
+        write_file(&dir.path().join("rules/a.toml"), r#"include = ["shared.toml"]"#);
+        write_file(&dir.path().join("rules/b.toml"), r#"include = ["shared.toml"]"#);
+        write_file(&dir.path().join("rules/shared.toml"), "");
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("duplicate include"), "{err}");
+    }
+
+    #[test]
+    fn rejects_global_fields_and_missing_or_blank_includes() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+
+        write_file(&main, r#"include = ["rules/bad.toml"]"#);
+        write_file(&dir.path().join("rules/bad.toml"), "checkupdate = true\n");
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("unknown field `checkupdate`"), "{err}");
+
+        write_file(&main, r#"include = ["rules/missing.toml"]"#);
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("missing.toml"), "{err}");
+
+        write_file(&main, r#"include = ["   "]"#);
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("must not be blank"), "{err}");
+    }
+
+    #[test]
+    fn attributes_validation_errors_to_included_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        let included = dir.path().join("rules/broken.toml");
+        write_file(&main, r#"include = ["rules/broken.toml"]"#);
+        write_file(
+            &included,
+            r#"
+[rule.broken]
+path = "/tmp/broken"
+[[rule.broken.task]]
+type = "copy"
+"#,
+        );
+
+        let err = Config::load(&main).unwrap_err();
+        assert!(err.contains("broken.toml"), "{err}");
+        assert!(err.contains("dest must be a nonblank string"), "{err}");
+    }
+
+    #[test]
+    fn allows_empty_included_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("config.toml");
+        write_file(&main, r#"include = ["rules/empty.toml"]"#);
+        write_file(&dir.path().join("rules/empty.toml"), "# placeholder\n");
+
+        let (config, warnings) = Config::load(&main).unwrap();
+        assert!(warnings.is_empty());
+        assert!(config.rules.is_empty());
+    }
 }

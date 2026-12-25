@@ -2,13 +2,31 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use toml::Table;
 
+#[derive(Debug)]
+pub struct Config {
+    pub checkupdate: bool,
+    pub noauth: bool,
+    pub rules: IndexMap<String, Rule>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub(super) struct RootConfig {
     #[serde(default)]
     pub checkupdate: bool,
     #[serde(default)]
     pub noauth: bool,
+    #[serde(default, deserialize_with = "deserialize_paths")]
+    pub include: Vec<String>,
+    #[serde(default, rename = "rule")]
+    pub rules: IndexMap<String, Rule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IncludeFile {
+    #[serde(default, deserialize_with = "deserialize_paths")]
+    pub include: Vec<String>,
     #[serde(default, rename = "rule")]
     pub rules: IndexMap<String, Rule>,
 }
@@ -121,7 +139,7 @@ fn default_events() -> Vec<Event> {
     vec![Event::New]
 }
 
-fn deserialize_paths<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+pub(super) fn deserialize_paths<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

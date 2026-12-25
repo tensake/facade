@@ -5,6 +5,10 @@ checkupdate = true
 # On a trusted machine, noauth = true lets local clients use the daemon without a secret.
 noauth = false
 
+# Split rules across multiple TOML files. Relative paths resolve from the file
+# containing `include`. Included files support `include` and `[rule.*]` sections.
+# include = ["rules/videos.toml", "rules/backup.toml"]
+
 # Rule Example, you can use this example as a guide to help you set up your workflow.
 # Or if you know what you are doing just remove this.
 # This rule firstly transcodes a video to a smaller format, then runs a sorter script,

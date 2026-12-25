@@ -3,7 +3,7 @@ name = "facade"
 description = "An all-in-one app for setting up workflows for your files."
 license-file = "LICENSE"
 repository = "https://github.com/tensake/facade"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
